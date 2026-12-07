@@ -1,0 +1,921 @@
+openapi: 3.1.0
+info:
+  title: ConvoX Backend API
+  version: 1.0.0
+  description: >
+    REST API for ConvoX (`chat-app-server`), reconstructed from `src/routes/*.js`
+    and `index.js`. Real-time messaging, presence, typing, voice-channel signaling,
+    and Word Spy gameplay run over Socket.io (`src/socket/`).
+servers:
+  - url: http://localhost:5000
+    description: Local Express development server (PORT=5000)
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    IdParam:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    WorkspaceIdParam:
+      name: workspaceId
+      in: path
+      required: true
+      schema:
+        type: string
+    ModuleIdParam:
+      name: moduleId
+      in: path
+      required: true
+      schema:
+        type: string
+  responses:
+    Unauthorized:
+      description: Missing or invalid JWT bearer token
+    Forbidden:
+      description: Caller lacks required group/workspace/role permission
+    NotFound:
+      description: Target resource not found
+security:
+  - bearerAuth: []
+
+paths:
+  /:
+    get:
+      summary: Root banner
+      security: []
+      responses:
+        "200":
+          description: Plain-text server running message
+  /health:
+    get:
+      summary: Database, Redis, and uptime health check
+      security: []
+      responses:
+        "200":
+          description: MongoDB connected (Redis status reported in JSON)
+        "500":
+          description: MongoDB disconnected
+
+  # ── Auth & Password Reset ───────────────────────────────────────────
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a local account and send 6-digit OTP via Brevo
+      security: []
+      responses:
+        "201": { description: Verification OTP sent }
+        "400": { description: User already exists or unverified }
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Authenticate with email/password (locks for 15m after 5 failures)
+      security: []
+      responses:
+        "200": { description: JWT and user profile }
+        "400": { description: Invalid credentials }
+        "403": { description: Account locked or unverified }
+  /auth/verify-otp:
+    post:
+      tags: [Auth]
+      summary: Verify registration OTP stored in Redis
+      security: []
+      responses:
+        "200": { description: Account verified and JWT issued }
+  /auth/resend-otp:
+    post:
+      tags: [Auth]
+      summary: Resend 6-digit registration OTP
+      security: []
+      responses:
+        "200": { description: OTP resent }
+  /auth/google:
+    get:
+      tags: [Auth]
+      summary: Initiate Google OAuth 2.0 flow
+      security: []
+      responses:
+        "302": { description: Redirect to Google consent screen }
+  /auth/google/callback:
+    get:
+      tags: [Auth]
+      summary: Google OAuth callback; redirects to SITE_URL/login-success?token=...
+      security: []
+      responses:
+        "302": { description: Redirect with JWT or to /login-error }
+  /auth/github:
+    get:
+      tags: [Auth]
+      summary: Initiate GitHub OAuth flow
+      security: []
+      responses:
+        "302": { description: Redirect to GitHub consent screen }
+  /auth/github/callback:
+    get:
+      tags: [Auth]
+      summary: GitHub OAuth callback; redirects to SITE_URL/login-success?token=...
+      security: []
+      responses:
+        "302": { description: Redirect with JWT or to /login-error }
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Get authenticated user profile
+      responses:
+        "200": { description: Current user }
+    patch:
+      tags: [Auth]
+      summary: Update authenticated user profile (name, avatar, bio, statusMessage)
+      responses:
+        "200": { description: Updated user }
+  /auth/me/banner:
+    patch:
+      tags: [Auth]
+      summary: Upload and set user banner image with crop data (`image` multipart field)
+      responses:
+        "200": { description: Banner updated }
+  /auth/change-password:
+    patch:
+      tags: [Auth]
+      summary: Change password for authenticated local user
+      responses:
+        "200": { description: Password updated }
+  /api/reset/forgot-password:
+    post:
+      tags: [Auth]
+      summary: Send password reset link (10m SHA-256 token) via Brevo
+      security: []
+      responses:
+        "200": { description: Reset email sent }
+        "404": { description: User not found }
+  /api/reset/reset-password:
+    post:
+      tags: [Auth]
+      summary: Reset password using raw token from email link
+      security: []
+      responses:
+        "200": { description: Password updated }
+        "400": { description: Invalid or expired reset token }
+
+  # ── Users ───────────────────────────────────────────────────────────
+  /api/user/{id}:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    get:
+      tags: [Users]
+      summary: Get public user profile (name, avatar, bio, statusMessage, banner, bannerColor)
+      responses:
+        "200": { description: Public user profile }
+        "404": { description: User not found }
+
+  # ── Direct & Group Chat ─────────────────────────────────────────────
+  /api/chat/conversations:
+    get:
+      tags: [Chat]
+      summary: List conversations for current user
+      responses:
+        "200": { description: Array of conversations }
+    post:
+      tags: [Chat]
+      summary: Create or fetch DM conversation with another user
+      responses:
+        "200": { description: Existing or new conversation }
+  /api/chat/conversations/group:
+    post:
+      tags: [Group]
+      summary: Create a group conversation (min 3, max 50 participants)
+      responses:
+        "201": { description: Created group conversation }
+  /api/chat/conversations/{id}:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    get:
+      tags: [Group]
+      summary: Get conversation details (participants only)
+      responses:
+        "200": { description: Conversation details }
+    delete:
+      tags: [Group]
+      summary: Permanently delete group and its messages (creator only)
+      responses:
+        "200": { description: Group deleted }
+  /api/chat/conversations/{id}/info:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    patch:
+      tags: [Group]
+      summary: Update group name, description, or avatar (group admins only)
+      responses:
+        "200": { description: Updated group }
+  /api/chat/conversations/{id}/members/add:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    patch:
+      tags: [Group]
+      summary: Add members to group (group admins only)
+      responses:
+        "200": { description: Members added }
+  /api/chat/conversations/{id}/members/remove:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    patch:
+      tags: [Group]
+      summary: Remove members from group (admins; creator required to remove admins)
+      responses:
+        "200": { description: Members removed }
+  /api/chat/conversations/{id}/admins/add:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    patch:
+      tags: [Group]
+      summary: Promote group member to admin (group admins only)
+      responses:
+        "200": { description: Member promoted }
+  /api/chat/conversations/{id}/admins/remove:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    patch:
+      tags: [Group]
+      summary: Demote group admin to member (creator only)
+      responses:
+        "200": { description: Admin demoted }
+  /api/chat/conversations/{id}/leave:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    post:
+      tags: [Group]
+      summary: Leave group (transfers ownership if creator leaves)
+      responses:
+        "200": { description: Left group }
+  /api/chat/conversations/{id}/pin:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    patch:
+      tags: [Chat]
+      summary: Toggle pin flag on conversation for caller
+      responses:
+        "200": { description: Pin state toggled }
+  /api/chat/conversations/{id}/archive:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    patch:
+      tags: [Chat]
+      summary: Toggle archive flag on conversation for caller
+      responses:
+        "200": { description: Archive state toggled }
+  /api/chat/conversations/{id}/mute:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    patch:
+      tags: [Chat]
+      summary: Toggle mute flag on conversation for caller
+      responses:
+        "200": { description: Mute state toggled }
+  /api/chat/conversations/{id}/pins:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    get:
+      tags: [Pins]
+      summary: Get pinned messages in conversation (participants only)
+      responses:
+        "200": { description: Pinned messages }
+  /api/chat/conversations/{id}/messages/{messageId}/pin:
+    parameters:
+      - { $ref: "#/components/parameters/IdParam" }
+      - { name: messageId, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Pins]
+      summary: Pin message in conversation
+      responses:
+        "200": { description: Message pinned }
+    delete:
+      tags: [Pins]
+      summary: Unpin message in conversation
+      responses:
+        "200": { description: Message unpinned }
+  /api/chat/messages/{conversationId}:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Chat]
+      summary: Get paginated message history for conversation
+      responses:
+        "200": { description: Message list }
+  /api/chat/messages:
+    post:
+      tags: [Chat]
+      summary: Send message (supports replyTo threading)
+      responses:
+        "201": { description: Message created }
+  /api/chat/users:
+    get:
+      tags: [Chat]
+      summary: Search users by name or email (`?q=`)
+      responses:
+        "200": { description: Matching users }
+  /api/chat/last-seen/{userId}:
+    parameters:
+      - { name: userId, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Chat]
+      summary: Get last-seen timestamp for a user
+      responses:
+        "200": { description: Last-seen timestamp }
+  /api/chat/last-seen:
+    post:
+      tags: [Chat]
+      summary: Batch lookup last-seen timestamps
+      responses:
+        "200": { description: Map of userId to lastSeen }
+  /api/chat/{conversationId}/seen:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Chat]
+      summary: Mark conversation messages as seen up to lastSeenMessageId
+      responses:
+        "200": { description: Marked seen }
+  /api/chat/search-conversations:
+    get:
+      tags: [Chat]
+      summary: Search conversations by keyword (`?q=`)
+      responses:
+        "200": { description: Matching conversations }
+  /api/chat/conversations/{conversationId}/polls:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Polls]
+      summary: Create poll message in conversation
+      responses:
+        "201": { description: Poll created }
+  /api/chat/messages/{messageId}/vote:
+    parameters:
+      - { name: messageId, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Polls]
+      summary: Cast or change vote on a chat poll
+      responses:
+        "200": { description: Updated poll votes }
+  /api/chat/messages/{messageId}/poll/results:
+    parameters:
+      - { name: messageId, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Polls]
+      summary: Get aggregated poll results
+      responses:
+        "200": { description: Poll results }
+  /api/chat/messages/{messageId}/read:
+    parameters:
+      - { name: messageId, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [ReadReceipts]
+      summary: Mark single message as read
+      responses:
+        "200": { description: Read receipt recorded }
+  /api/chat/conversations/{conversationId}/messages/read-bulk:
+    parameters:
+      - { name: conversationId, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [ReadReceipts]
+      summary: Mark multiple messages in conversation as read
+      responses:
+        "200": { description: Bulk read receipts recorded }
+
+  # ── Scheduled Messages ──────────────────────────────────────────────
+  /api/messages/schedule:
+    post:
+      tags: [Schedule]
+      summary: Schedule a message for a conversation or workspace module
+      responses:
+        "201": { description: Message scheduled and queued in Redis }
+  /api/messages/scheduled:
+    get:
+      tags: [Schedule]
+      summary: List scheduled messages for caller/target
+      responses:
+        "200": { description: Scheduled messages }
+  /api/messages/scheduled/{id}:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    get:
+      tags: [Schedule]
+      summary: Get single scheduled message
+      responses:
+        "200": { description: Scheduled message details }
+    patch:
+      tags: [Schedule]
+      summary: Edit scheduled message text or sendAt
+      responses:
+        "200": { description: Scheduled message updated }
+    delete:
+      tags: [Schedule]
+      summary: Cancel scheduled message
+      responses:
+        "200": { description: Scheduled message cancelled }
+
+  # ── Workspaces & Roles & Bans ───────────────────────────────────────
+  /api/workspaces:
+    post:
+      tags: [Workspaces]
+      summary: Create a workspace
+      responses:
+        "201": { description: Workspace created }
+    get:
+      tags: [Workspaces]
+      summary: List workspaces caller belongs to
+      responses:
+        "200": { description: User workspaces }
+  /api/workspaces/discover:
+    get:
+      tags: [Workspaces]
+      summary: Browse public workspaces (`?query=&limit=`)
+      responses:
+        "200": { description: Public workspaces }
+  /api/workspaces/join/{inviteCode}:
+    parameters:
+      - { name: inviteCode, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Workspaces]
+      summary: Join workspace via invite code (blocked for banned users)
+      responses:
+        "200": { description: Joined workspace }
+  /api/workspaces/invite/{inviteCode}:
+    parameters:
+      - { name: inviteCode, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Workspaces]
+      summary: Preview workspace details before joining
+      responses:
+        "200": { description: Workspace preview }
+  /api/workspaces/{workspaceId}:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceIdParam" }]
+    get:
+      tags: [Workspaces]
+      summary: Get workspace details (members only)
+      responses:
+        "200": { description: Workspace details }
+    patch:
+      tags: [Workspaces]
+      summary: Update workspace settings (admins/owner)
+      responses:
+        "200": { description: Workspace updated }
+    delete:
+      tags: [Workspaces]
+      summary: Delete workspace permanently (owner only)
+      responses:
+        "200": { description: Workspace deleted }
+  /api/workspaces/{workspaceId}/join-public:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceIdParam" }]
+    post:
+      tags: [Workspaces]
+      summary: Join a public workspace without an invite code
+      responses:
+        "200": { description: Joined workspace }
+  /api/workspaces/{workspaceId}/leave:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceIdParam" }]
+    post:
+      tags: [Workspaces]
+      summary: Leave workspace (auto-transfers ownership or deletes if owner)
+      responses:
+        "200": { description: Left workspace }
+  /api/workspaces/{workspaceId}/members:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceIdParam" }]
+    post:
+      tags: [Workspaces]
+      summary: Add members to workspace (`isWorkspaceMemberManager`, max 500 members)
+      responses:
+        "200": { description: Members added }
+    delete:
+      tags: [Workspaces]
+      summary: Remove members from workspace (`isWorkspaceMemberManager`)
+      responses:
+        "200": { description: Members removed }
+  /api/workspaces/{workspaceId}/members/{targetUserId}/role:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceIdParam" }
+      - { name: targetUserId, in: path, required: true, schema: { type: string } }
+    patch:
+      tags: [Workspaces]
+      summary: Update legacy role (`admin` or `member`; `isWorkspaceRoleManager`)
+      responses:
+        "200": { description: Role updated }
+  /api/workspaces/{workspaceId}/members/{targetUserId}/roles:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceIdParam" }
+      - { name: targetUserId, in: path, required: true, schema: { type: string } }
+    patch:
+      tags: [Workspaces]
+      summary: Replace custom roleIds assigned to member (`isWorkspaceRoleManager`)
+      responses:
+        "200": { description: Custom roles assigned }
+  /api/workspaces/{workspaceId}/invite:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceIdParam" }]
+    post:
+      tags: [Workspaces]
+      summary: Generate invite code with optional expiry (`isWorkspaceMemberManager`)
+      responses:
+        "200": { description: Invite code generated }
+    delete:
+      tags: [Workspaces]
+      summary: Revoke active invite link (`isWorkspaceMemberManager`)
+      responses:
+        "200": { description: Invite revoked }
+  /api/workspaces/{workspaceId}/categories:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceIdParam" }]
+    post:
+      tags: [Workspaces]
+      summary: Create workspace category (`isWorkspaceMemberManager`)
+      responses:
+        "201": { description: Category added }
+  /api/workspaces/{workspaceId}/categories/{categoryId}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceIdParam" }
+      - { name: categoryId, in: path, required: true, schema: { type: string } }
+    patch:
+      tags: [Workspaces]
+      summary: Update category name or position (`isWorkspaceMemberManager`)
+      responses:
+        "200": { description: Category updated }
+    delete:
+      tags: [Workspaces]
+      summary: Delete category (`isWorkspaceMemberManager`)
+      responses:
+        "200": { description: Category deleted }
+  /api/workspaces/{workspaceId}/roles:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceIdParam" }]
+    post:
+      tags: [Workspaces]
+      summary: Create custom RBAC role (`isWorkspaceRoleManager`)
+      responses:
+        "201": { description: Role created }
+  /api/workspaces/{workspaceId}/roles/{roleId}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceIdParam" }
+      - { name: roleId, in: path, required: true, schema: { type: string } }
+    patch:
+      tags: [Workspaces]
+      summary: Update custom role (`isWorkspaceRoleManager`)
+      responses:
+        "200": { description: Role updated }
+    delete:
+      tags: [Workspaces]
+      summary: Delete custom role and remove from members (`isWorkspaceRoleManager`)
+      responses:
+        "200": { description: Role deleted }
+  /api/workspaces/{workspaceId}/bans:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceIdParam" }]
+    get:
+      tags: [Workspaces]
+      summary: List banned users in workspace (`isWorkspaceMemberManager`)
+      responses:
+        "200": { description: Banned users list }
+  /api/workspaces/{workspaceId}/members/{targetUserId}/ban:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceIdParam" }
+      - { name: targetUserId, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Workspaces]
+      summary: Ban member from workspace (`isWorkspaceMemberManager`)
+      responses:
+        "200": { description: Member banned }
+    delete:
+      tags: [Workspaces]
+      summary: Unban user from workspace (`isWorkspaceMemberManager`)
+      responses:
+        "200": { description: User unbanned }
+
+  # ── Modules (Channels) ──────────────────────────────────────────────
+  /api/workspaces/{workspaceId}/modules:
+    parameters: [{ $ref: "#/components/parameters/WorkspaceIdParam" }]
+    post:
+      tags: [Modules]
+      summary: Create module in workspace (admins only)
+      responses:
+        "201": { description: Module created }
+    get:
+      tags: [Modules]
+      summary: List accessible modules in workspace
+      responses:
+        "200": { description: Accessible modules }
+  /api/workspaces/{workspaceId}/modules/{moduleId}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceIdParam" }
+      - { $ref: "#/components/parameters/ModuleIdParam" }
+    get:
+      tags: [Modules]
+      summary: Get single module details
+      responses:
+        "200": { description: Module details }
+    patch:
+      tags: [Modules]
+      summary: Update module settings (admins only)
+      responses:
+        "200": { description: Module updated }
+    delete:
+      tags: [Modules]
+      summary: Delete module and its messages (admins only)
+      responses:
+        "200": { description: Module deleted }
+  /api/workspaces/{workspaceId}/modules/{moduleId}/position:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceIdParam" }
+      - { $ref: "#/components/parameters/ModuleIdParam" }
+    patch:
+      tags: [Modules]
+      summary: Reorder module within or between categories
+      responses:
+        "200": { description: Module reordered }
+  /api/workspaces/{workspaceId}/modules/{moduleId}/messages:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceIdParam" }
+      - { $ref: "#/components/parameters/ModuleIdParam" }
+    get:
+      tags: [Modules]
+      summary: Get paginated module message history
+      responses:
+        "200": { description: Paginated messages }
+    post:
+      tags: [Modules]
+      summary: Send message in module (announcement modules restricted to admins)
+      responses:
+        "201": { description: Message created }
+  /api/workspaces/{workspaceId}/modules/{moduleId}/messages/{msgId}/thread:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceIdParam" }
+      - { $ref: "#/components/parameters/ModuleIdParam" }
+      - { name: msgId, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Modules]
+      summary: Get thread replies for module message
+      responses:
+        "200": { description: Thread replies }
+  /api/workspaces/{workspaceId}/modules/{moduleId}/pinned:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceIdParam" }
+      - { $ref: "#/components/parameters/ModuleIdParam" }
+    get:
+      tags: [Modules]
+      summary: Get pinned messages in module
+      responses:
+        "200": { description: Pinned messages }
+  /api/workspaces/{workspaceId}/modules/{moduleId}/search:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceIdParam" }
+      - { $ref: "#/components/parameters/ModuleIdParam" }
+    get:
+      tags: [Modules]
+      summary: Full-text search within module messages (`?q=`)
+      responses:
+        "200": { description: Matching messages }
+  /api/workspaces/{workspaceId}/modules/{moduleId}/seen:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceIdParam" }
+      - { $ref: "#/components/parameters/ModuleIdParam" }
+    post:
+      tags: [Modules]
+      summary: Mark module messages seen
+      responses:
+        "200": { description: Marked seen }
+  /api/workspaces/{workspaceId}/modules/{moduleId}/messages/{msgId}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceIdParam" }
+      - { $ref: "#/components/parameters/ModuleIdParam" }
+      - { name: msgId, in: path, required: true, schema: { type: string } }
+    patch:
+      tags: [Modules]
+      summary: Edit module message (sender only)
+      responses:
+        "200": { description: Message edited }
+    delete:
+      tags: [Modules]
+      summary: Soft-delete module message (`?forEveryone=true` for sender/admin)
+      responses:
+        "200": { description: Message deleted }
+  /api/workspaces/{workspaceId}/modules/{moduleId}/messages/{msgId}/react:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceIdParam" }
+      - { $ref: "#/components/parameters/ModuleIdParam" }
+      - { name: msgId, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Modules]
+      summary: Toggle emoji reaction on module message
+      responses:
+        "200": { description: Reaction updated }
+
+  # ── Social Feed ─────────────────────────────────────────────────────
+  /api/feed/posts:
+    get:
+      tags: [Feed]
+      summary: List feed posts
+      responses:
+        "200": { description: Feed posts }
+    post:
+      tags: [Feed]
+      summary: Create feed post (`post`, `question`, `til`, `snippet`, `showcase`, `poll`, `resource`)
+      responses:
+        "201": { description: Post created }
+  /api/feed/posts/{id}:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    get:
+      tags: [Feed]
+      summary: Get single post
+      responses:
+        "200": { description: Post details }
+    patch:
+      tags: [Feed]
+      summary: Update post
+      responses:
+        "200": { description: Post updated }
+    delete:
+      tags: [Feed]
+      summary: Delete post
+      responses:
+        "200": { description: Post deleted }
+  /api/feed/posts/{id}/react:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    post:
+      tags: [Feed]
+      summary: Toggle reaction on post
+      responses:
+        "200": { description: Reaction updated }
+  /api/feed/posts/{id}/reactions:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    get:
+      tags: [Feed]
+      summary: List reactions and reacting users for a post
+      responses:
+        "200": { description: Reactions breakdown }
+  /api/feed/posts/{id}/poll-vote:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    post:
+      tags: [Feed]
+      summary: Vote on feed poll post
+      responses:
+        "200": { description: Vote recorded }
+  /api/feed/posts/{postId}/accept/{commentId}:
+    parameters:
+      - { name: postId, in: path, required: true, schema: { type: string } }
+      - { name: commentId, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Feed]
+      summary: Toggle accepted answer on question post
+      responses:
+        "200": { description: Accepted answer toggled }
+  /api/feed/comments:
+    get:
+      tags: [Feed]
+      summary: List comments for post
+      responses:
+        "200": { description: Comments list }
+    post:
+      tags: [Feed]
+      summary: Create comment or nested reply
+      responses:
+        "201": { description: Comment created }
+  /api/feed/comments/{id}:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    patch:
+      tags: [Feed]
+      summary: Update comment
+      responses:
+        "200": { description: Comment updated }
+    delete:
+      tags: [Feed]
+      summary: Delete comment
+      responses:
+        "200": { description: Comment deleted }
+  /api/feed/comments/{id}/react:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    post:
+      tags: [Feed]
+      summary: Toggle reaction on comment
+      responses:
+        "200": { description: Reaction updated }
+  /api/feed/comments/{id}/reactions:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    get:
+      tags: [Feed]
+      summary: List reactions and reacting users for a comment
+      responses:
+        "200": { description: Reactions breakdown }
+  /api/feed/tags/trending:
+    get:
+      tags: [Feed]
+      summary: Get trending feed tags
+      responses:
+        "200": { description: Trending tags }
+  /api/feed/tags/{tag}/follow:
+    parameters:
+      - { name: tag, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [Feed]
+      summary: Toggle following a tag
+      responses:
+        "200": { description: Tag follow state updated }
+  /api/feed/users/top-contributors:
+    get:
+      tags: [Feed]
+      summary: Top 10 users sorted by reputation
+      responses:
+        "200": { description: Leaderboard }
+  /api/feed/users/{id}/profile:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    get:
+      tags: [Feed]
+      summary: Public user profile, stats, and isFollowing flag
+      responses:
+        "200": { description: User profile }
+  /api/feed/users/{id}/posts:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    get:
+      tags: [Feed]
+      summary: Paginated posts by user
+      responses:
+        "200": { description: User posts }
+  /api/feed/users/{id}/follow:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    post:
+      tags: [Feed]
+      summary: Toggle follow/unfollow user
+      responses:
+        "200": { description: Follow state toggled }
+  /api/feed/users/{id}/followers:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    get:
+      tags: [Feed]
+      summary: List followers for user
+      responses:
+        "200": { description: Followers list }
+  /api/feed/search:
+    get:
+      tags: [Feed]
+      summary: Search feed posts
+      responses:
+        "200": { description: Search results }
+
+  # ── Notifications ───────────────────────────────────────────────────
+  /api/notifications:
+    get:
+      tags: [Notifications]
+      summary: Get paginated notifications for logged-in user
+      responses:
+        "200": { description: Paginated notifications }
+  /api/notifications/read-all:
+    patch:
+      tags: [Notifications]
+      summary: Mark all notifications as read
+      responses:
+        "200": { description: All marked as read }
+  /api/notifications/{id}/read:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    patch:
+      tags: [Notifications]
+      summary: Mark single notification as read
+      responses:
+        "200": { description: Marked as read }
+  /api/notifications/prefs:
+    get:
+      tags: [Notifications]
+      summary: Get caller notification preferences
+      responses:
+        "200": { description: Notification preferences }
+    patch:
+      tags: [Notifications]
+      summary: Update caller notification preferences
+      responses:
+        "200": { description: Updated preferences }
+  /api/notifications/{id}:
+    parameters: [{ $ref: "#/components/parameters/IdParam" }]
+    delete:
+      tags: [Notifications]
+      summary: Delete a notification
+      responses:
+        "200": { description: Notification deleted }
+
+  # ── Uploads & Calls ─────────────────────────────────────────────────
+  /api/upload/presign:
+    post:
+      tags: [Upload]
+      summary: Generate Cloudflare R2 presigned PUT URLs (max 5 files; 100MB video / 50MB other; 300s expiry)
+      responses:
+        "200": { description: Array of `{ presignedUrl, publicUrl, key }` }
+        "400": { description: Validation error }
+  /api/upload/avatar:
+    post:
+      tags: [Upload]
+      summary: Upload base64 image to ImgBB
+      responses:
+        "200": { description: `{ success, url, deleteUrl }` }
+        "504": { description: ImgBB upload timeout (10s) }
+  /api/calls/voice-message:
+    post:
+      tags: [Calls]
+      summary: Upload audio file (`audio` field, max 10MB) to Cloudflare R2
+      responses:
+        "200": { description: Uploaded voice message metadata }
+  /api/calls/token:
+    post:
+      tags: [Calls]
+      summary: Generate LiveKit access token for roomName
+      responses:
+        "200": { description: `{ token, url }` }
+  /api/calls/initiate:
+    post:
+      tags: [Calls]
+      summary: Create CallLog (auto-closes stale active calls >= 5m) and emit `call:incoming`
+      responses:
+        "200": { description: `{ callId, roomName, callType }` }
+        "409": { description: Active call already running in conversation }
